@@ -23,6 +23,7 @@ CREATE TABLE IF NOT EXISTS businesses (
   type TEXT NOT NULL DEFAULT 'barbershop',
   status TEXT NOT NULL DEFAULT 'PENDING',
   plan TEXT,
+  plan_expires_at TEXT,
   owner_name TEXT,
   owner_phone TEXT,
   working_hours JSONB NOT NULL DEFAULT '{}'::jsonb
@@ -73,6 +74,20 @@ CREATE TABLE IF NOT EXISTS messages (
   sender TEXT NOT NULL,
   text TEXT NOT NULL,
   at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- Phase 5: manual payments (JazzCash / Easypaisa / bank). One row per
+-- payment the Super Admin records; new_expires_at is the business's
+-- plan expiry right after that payment was applied.
+CREATE TABLE IF NOT EXISTS payments (
+  id TEXT PRIMARY KEY,
+  business_id TEXT NOT NULL REFERENCES businesses (id),
+  plan TEXT,
+  amount INTEGER,
+  months INTEGER NOT NULL DEFAULT 1,
+  method TEXT,
+  paid_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  new_expires_at TEXT
 );
 
 -- One global sequence, exactly like the in-memory store's `seq`.

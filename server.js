@@ -182,6 +182,15 @@ if (body && body.object === 'whatsapp_business_account') {
         return sendJson(res, 200, await store.setBusinessStatus(body));
       }
 
+// --- Super Admin: record a manual payment (Phase 5) ---
+// POST /admin/payment { adminUserId, businessId, plan, months, amount, method }
+// Sets the business's plan and extends its expiry date. When the
+// expiry passes, booking.js stops taking bookings for that shop.
+if (req.method === 'POST' && path === '/admin/payment') {
+  const body = await readBody(req);
+  return sendJson(res, 200, await store.recordPayment(body));
+}
+
       // --- List bookings for a business (demo owner view) ---
       // GET /bookings?businessId=... or ?userId=... (staff view: only
       // the staff member's own appointments, Phase 3 staff login)
@@ -227,6 +236,12 @@ if (body && body.object === 'whatsapp_business_account') {
       }
       if (req.method === 'GET' && path === '/businesses') {
         return sendJson(res, 200, { ok: true, businesses: await store.listBusinesses() });
+      }
+      // --- Payment history (Phase 5) ---
+      // GET /payments?businessId=... (omit businessId for all)
+      if (req.method === 'GET' && path === '/payments') {
+        const businessId = url.searchParams.get('businessId');
+        return sendJson(res, 200, { ok: true, payments: await store.listPayments(businessId) });
       }
 
 
@@ -277,7 +292,7 @@ if (require.main === module) {
   server.listen(port, () => {
     console.log(`BookZen MVP backend (DEMO) listening on http://localhost:${port}`);
     console.log(process.env.DATABASE_URL ? 'Store: Postgres (DATABASE_URL set)' : 'Store: in-memory (data resets on restart — see SUPABASE-GUIDE.md for the real database)');
-console.log('Endpoints: GET /health, GET /webhook (Meta verify), POST /webhook, POST /signup, POST /admin/approve, GET /bookings, POST /auth/verify, GET /me');
+console.log('Endpoints: GET /health, GET /webhook (Meta verify), POST /webhook, POST /signup, POST /admin/approve, GET /bookings, POST /auth/verify, GET /me, POST /admin/payment, GET /payments');
 
 
   });

@@ -2,6 +2,20 @@
 // No real business data, no real WhatsApp keys, no database, no paid service.
 // All data is reset every time the server restarts. DEMO ONLY.
 
+// Phase 5 helpers: plan expiry dates are 'YYYY-MM-DD' strings.
+// A business with planExpiresAt = null never expires (DEMO).
+function pad2(n) { return String(n).padStart(2, '0'); }
+function todayStr() {
+  const d = new Date();
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+}
+function addMonths(dateStr, months) {
+  const [y, m, day] = dateStr.split('-').map(Number);
+  const first = new Date(y, m - 1 + months, 1);
+  const lastDay = new Date(first.getFullYear(), first.getMonth() + 1, 0).getDate();
+  const d = new Date(first.getFullYear(), first.getMonth(), Math.min(day, lastDay));
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+}
 function createStore() {
   const users = [];
   const businesses = [];
@@ -9,6 +23,7 @@ function createStore() {
   const staff = [];
   const appointments = [];
   const chats = []; // { id, businessId, customerPhone, customerName, messages: [] }
+  const payments = []; // Phase 5: { id, businessId, plan, amount, months, method, paidAt, newExpiresAt }
   let seq = 1;
   const id = (prefix) => `${prefix}_${seq++}`;
 
@@ -31,6 +46,7 @@ function createStore() {
     type: 'barbershop',
     status: 'ACTIVE', // PENDING | ACTIVE | PAUSED | BLOCKED
     plan: 'DEMO',
+    planExpiresAt: null, // DEMO never expires
     ownerName: 'Demo Owner',
     ownerPhone: '+920000000001', // demo placeholder
     workingHours: {
@@ -82,7 +98,7 @@ function createStore() {
   }
 
   return {
-    users, businesses, services, staff, appointments, chats,
+    users, businesses, services, staff, appointments, chats,payments,
     nextId: id,
     // List helpers (same shape as the Postgres store's): server.js uses
     // these so it does not read the raw arrays directly.
@@ -103,6 +119,7 @@ function createStore() {
         type: type || 'barbershop',
         status: 'PENDING',
         plan: null,
+        planExpiresAt: null,
         ownerName,
         ownerPhone,
         workingHours: demoBusiness.workingHours,
@@ -145,7 +162,43 @@ function createStore() {
       return { ok: true, business: biz };
     },
 
-    async getBusiness(id) { return businesses.find((b) => b.id === id) || null; },
+    // --- Phase 5: record a manual payment (JazzCash / Easypaisa / bank) ---
+    // Sets the business's plan and extends its expiry by `months`
+    // calendar months. If the old expiry is still in the future, the
+    // extension starts from the old expiry; if it already passed (or
+    // there was none), it starts from today. When the expiry date
+    // passes, booking.js stops taking bookings for that business.
+    async recordPayment({ adminUserId, businessId, plan, months, amount, method }) {
+      const admin = users.find((u) => u.id === adminUserId);
+      if (!admin || admin.role !== 'SUPER_ADMIN') {
+        return { ok: false, error: 'Only a Super Admin can record a payment.' };
+      }
+      const biz = businesses.find((b) => b.id === businessId);
+      if (!biz) return { ok: false, error: 'Business not found.' };
+      if (!plan) return { ok: false, error: 'plan is required.' };
+      const n = Math.max(1, parseInt(months, 10) || 1);
+      const today = todayStr();
+      const base = biz.planExpiresAt && biz.planExpiresAt >= today ? biz.planExpiresAt : today;
+      biz.plan = plan;
+      biz.planExpiresAt = addMonths(base, n);
+      const payment = {
+        id: id('pay'),
+        businessId: biz.id,
+        plan,
+        amount: amount != null && amount !== '' ? Number(amount) : null,
+        months: n,
+        method: method || 'manual',
+        paidAt: new Date().toISOString(),
+        newExpiresAt: biz.planExpiresAt,
+      };
+      payments.push(payment);
+      return { ok: true, business: biz, payment };
+    },
+
+    async listPayments(businessId) {
+      return payments.filter((p) => !businessId || p.businessId === businessId);
+    },
+async getBusiness(id) { return businesses.find((b) => b.id === id) || null; },
     async getServices(businessId) { return services.filter((s) => s.businessId === businessId); },
     // Services are configurable per business: any business can add its own
     // service rows. Example: a salon added later could add a facial or

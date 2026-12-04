@@ -118,6 +118,12 @@ async function tryBook(store, { businessId, customerPhone, customerName, text })
   if (business.status !== 'ACTIVE') {
     return { ok: false, error: `Business is ${business.status}, not ACTIVE. Booking blocked until Super Admin approval.` };
   }
+  // Phase 5: if the shop's plan expiry date has passed, the bot stops
+  // taking bookings until the Super Admin records a new payment.
+  // planExpiresAt = null (DEMO) never expires.
+  if (business.planExpiresAt && business.planExpiresAt < toDateStr(new Date())) {
+    return { ok: false, error: 'Bookings are paused for this shop right now. Please call the shop to book.' };
+  }
   const services = await store.getServices(businessId);
   const parsed = parseIntent(text, services);
   if (!parsed.ok) return parsed;

@@ -45,6 +45,7 @@ function mapBusiness(r) {
     type: r.type,
     status: r.status,
     plan: r.plan,
+    planExpiresAt: r.plan_expires_at || null,
     ownerName: r.owner_name,
     ownerPhone: r.owner_phone,
     workingHours: parseJson(r.working_hours) || {},
@@ -77,6 +78,33 @@ function mapAppointment(r) {
 function mapMessage(r) {
   return { id: r.id, from: r.sender, text: r.text, at: iso(r.at) };
 }
+function mapPayment(r) {
+  return {
+    id: r.id,
+    businessId: r.business_id,
+    plan: r.plan,
+    amount: r.amount,
+    months: r.months,
+    method: r.method,
+    paidAt: iso(r.paid_at),
+    newExpiresAt: r.new_expires_at || null,
+  };
+}
+
+// Phase 5 helpers: plan expiry dates are 'YYYY-MM-DD' strings.
+// A business with planExpiresAt = null never expires (DEMO).
+function pad2(n) { return String(n).padStart(2, '0'); }
+function todayStr() {
+  const d = new Date();
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+}
+function addMonths(dateStr, months) {
+  const [y, m, day] = dateStr.split('-').map(Number);
+  const first = new Date(y, m - 1 + months, 1);
+  const lastDay = new Date(first.getFullYear(), first.getMonth() + 1, 0).getDate();
+  const d = new Date(first.getFullYear(), first.getMonth(), Math.min(day, lastDay));
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+}
 
 function createPgStore(pool) {
   const db = pool || new Pool({ connectionString: process.env.DATABASE_URL });
@@ -92,6 +120,7 @@ function createPgStore(pool) {
   const staff = [];
   const appointments = [];
   const chats = []; // each chat: { id, businessId, customerPhone, customerName, messages: [] }
+  const payments = []; // Phase 5: manual payment records
   let seq = 1;
 
   async function loadAll() {
@@ -119,6 +148,16 @@ function createPgStore(pool) {
     for (const row of m.rows) {
       if (byId[row.chat_id]) byId[row.chat_id].messages.push(mapMessage(row));
     }
+    // Payments are loaded separately and tolerantly: if the Phase 5
+    // migration has not been run on this database yet, the bot must
+    // still start — only the payment endpoints will fail until then.
+    payments.length = 0;
+    try {
+      const p = await db.query('SELECT * FROM payments ORDER BY paid_at, id');
+      payments.push(...p.rows.map(mapPayment));
+    } catch (e) {
+      console.log('[pg_store] payments table not loaded (run the Phase 5 migration): ' + e.message);
+    }
   }
 
   // Seed exactly like store.js (same ids, same order), only if empty.
@@ -131,7 +170,7 @@ function createPgStore(pool) {
       "INSERT INTO users (id, name, role, phone, business_id) VALUES ('user_admin','Demo Super Admin','SUPER_ADMIN','+920000000000',NULL)"
     );
     await db.query(
-      "INSERT INTO businesses (id, name, type, status, plan, owner_name, owner_phone, working_hours) VALUES ('biz_demo_barbershop','Demo Barbershop (DEMO ONLY — not a real business)','barbershop','ACTIVE','DEMO','Demo Owner','+920000000001',$1::jsonb)",
+      "INSERT INTO businesses (id, name, type, status, plan, plan_expires_at, owner_name, owner_phone, working_hours) VALUES ('biz_demo_barbershop','Demo Barbershop (DEMO ONLY — not a real business)','barbershop','ACTIVE','DEMO',NULL,'Demo Owner','+920000000001',$1::jsonb)",
       [JSON.stringify(WORKING_HOURS)]
     );
     await db.query(
@@ -172,7 +211,7 @@ function createPgStore(pool) {
       // No counter row (e.g. schema applied without the seed): derive the
       // next id from the largest numeric suffix already in use, so new
       // ids never collide with existing rows.
-      const tables = ['users', 'businesses', 'services', 'staff', 'appointments', 'chats', 'messages'];
+      const tables = ['users', 'businesses', 'services', 'staff', 'appointments', 'chats', 'messages', 'payments'];
       let max = 0;
       for (const t of tables) {
         const r = await db.query(`SELECT id FROM ${t}`);
@@ -198,7 +237,7 @@ function createPgStore(pool) {
   }
 
   const store = {
-    users, businesses, services, staff, appointments, chats,
+    users, businesses, services, staff, appointments, chats, payments,
     ready,
     pool: db,
     async close() {
@@ -222,13 +261,14 @@ function createPgStore(pool) {
         type: type || 'barbershop',
         status: 'PENDING',
         plan: null,
+        planExpiresAt: null,
         ownerName,
         ownerPhone,
         workingHours: { ...WORKING_HOURS },
       };
       await db.query(
-        'INSERT INTO businesses (id, name, type, status, plan, owner_name, owner_phone, working_hours) VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb)',
-        [biz.id, biz.name, biz.type, biz.status, biz.plan, biz.ownerName, biz.ownerPhone, JSON.stringify(biz.workingHours)]
+        'INSERT INTO businesses (id, name, type, status, plan, plan_expires_at, owner_name, owner_phone, working_hours) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb)',
+        [biz.id, biz.name, biz.type, biz.status, biz.plan, biz.planExpiresAt, biz.ownerName, biz.ownerPhone, JSON.stringify(biz.workingHours)]
       );
       businesses.push(biz);
       const owner = {
@@ -276,6 +316,45 @@ function createPgStore(pool) {
       return { ok: true, business: biz };
     },
 
+    // Phase 5: same logic as store.js recordPayment (see there).
+    async recordPayment({ adminUserId, businessId, plan, months, amount, method }) {
+      await ready;
+      const admin = users.find((u) => u.id === adminUserId);
+      if (!admin || admin.role !== 'SUPER_ADMIN') {
+        return { ok: false, error: 'Only a Super Admin can record a payment.' };
+      }
+      const biz = businesses.find((b) => b.id === businessId);
+      if (!biz) return { ok: false, error: 'Business not found.' };
+      if (!plan) return { ok: false, error: 'plan is required.' };
+      const n = Math.max(1, parseInt(months, 10) || 1);
+      const today = todayStr();
+      const base = biz.planExpiresAt && biz.planExpiresAt >= today ? biz.planExpiresAt : today;
+      biz.plan = plan;
+      biz.planExpiresAt = addMonths(base, n);
+      await db.query('UPDATE businesses SET plan = $1, plan_expires_at = $2 WHERE id = $3', [biz.plan, biz.planExpiresAt, biz.id]);
+      const payment = {
+        id: await nextId('pay'),
+        businessId: biz.id,
+        plan,
+        amount: amount != null && amount !== '' ? Number(amount) : null,
+        months: n,
+        method: method || 'manual',
+        paidAt: new Date().toISOString(),
+        newExpiresAt: biz.planExpiresAt,
+      };
+      await db.query(
+        'INSERT INTO payments (id, business_id, plan, amount, months, method, paid_at, new_expires_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)',
+        [payment.id, payment.businessId, payment.plan, payment.amount, payment.months, payment.method, payment.paidAt, payment.newExpiresAt]
+      );
+      payments.push(payment);
+      return { ok: true, business: biz, payment };
+    },
+
+    async listPayments(businessId) {
+      await ready;
+      return payments.filter((p) => !businessId || p.businessId === businessId);
+    },
+
     async getBusiness(id) {
       await ready;
       return businesses.find((b) => b.id === id) || null;
@@ -321,7 +400,6 @@ function createPgStore(pool) {
       await ready;
       return users.find((u) => u.phone === phone) || null;
     },
-
     async addAppointment(appt) {
       const row = { id: await nextId('appt'), status: 'CONFIRMED', createdAt: new Date().toISOString(), ...appt };
       await db.query(
