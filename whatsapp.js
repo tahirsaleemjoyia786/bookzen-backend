@@ -7,17 +7,24 @@
 // still be tested end to end — the booking is always recorded first.
 
 const https = require('https');
-const { tryBook, fmtMin } = require('./booking');
+const { handleBookingMessage, fmtMin } = require('./booking');
 
 // Meta retries deliveries, so the same message id can arrive twice.
 // Remember processed ids (in memory) and skip repeats.
 const seenMessageIds = new Set();
 
 function replyTextFor(result) {
-  if (result.ok) {
+  if (result.ok === true) {
     const a = result.appointment;
     return `Booked! ${a.serviceName} with ${a.staffName} on ${a.date} at ${fmtMin(a.startMin)}. (DEMO booking)`;
   }
+  if (result.ok === 'pending') {
+    return `${result.service.name} on ${result.dateStr} at ${fmtMin(result.startMin)}. Reply YES to confirm, or NO to cancel.`;
+  }
+  if (result.ok === 'awaiting') {
+    return `Your ${result.service.name} on ${result.dateStr} at ${fmtMin(result.startMin)} is still waiting. Reply YES to confirm, or NO to cancel.`;
+  }
+  if (result.error === 'info') return result.info;
   if (result.suggestion) return `${result.error} ${result.suggestion}`;
   return result.error;
 }
@@ -98,7 +105,7 @@ async function handleMetaWebhook(store, body) {
           const businessId = 'biz_demo_barbershop';
           const chat = await store.getOrCreateChat({ businessId, customerPhone, customerName });
           await store.addMessage(chat, { from: 'customer', text });
-          const result = await tryBook(store, { businessId, customerPhone, customerName, text });
+          const result = await handleBookingMessage { businessId, customerPhone, customerName, text });
           const reply = replyTextFor(result);
           await store.addMessage(chat, { from: 'bot', text: reply });
           await sendWhatsAppText(customerPhone, reply);
@@ -110,4 +117,4 @@ async function handleMetaWebhook(store, body) {
   }
 }
 
-module.exports = { handleMetaWebhook, sendWhatsAppText };
+module.exports = { handleMetaWebhook, sendWhatsAppText, replyTextFor };

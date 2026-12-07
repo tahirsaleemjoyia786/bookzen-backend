@@ -109,6 +109,97 @@ function overlaps(aStart, aEnd, bStart, bEnd) {
   return aStart < bEnd && aEnd > bStart;
 }
 
+// --- Confirmation flow (2026-12-07) ---
+// The bot never books on the first message. A message with service +
+// day + time only creates a PENDING request; the customer must reply
+// YES (han / confirm / ok) before tryBook runs. This stops false
+// bookings from people who only wanted information (e.g. "beard trim
+// kal 12 baje kitne ki hai?").
+// A pending request expires after 15 minutes.
+
+const PENDING_TTL_MS = 15 * 60 * 1000;
+const pendingConfirmations = new Map(); // customerPhone -> { businessId, text, parsed, createdAt }
+
+const YES_WORDS = ['yes', 'y', 'han', 'haan', 'hn', 'confirm', 'ok', 'okay', 'theek', 'ji', 'done'];
+const NO_WORDS = ['no', 'nahi', 'nhi', 'cancel', 'mat karo', 'rehne do'];
+const INFO_WORDS = ['kitne', 'kitna', 'kitni', 'price', 'rate', 'charges', 'cost', 'fee', 'fees', 'kya hai', 'kia hai', 'timing', 'kahan', 'location', 'address', 'khulta', 'khula', 'band'];
+
+function hasAnyWord(text, words) {
+  const t = (text || '').toLowerCase();
+  return words.some((w) => new RegExp(`\\b${w}\\b`).test(t));
+}
+
+function detectInfoQuestion(text, services) {
+  if (!hasAnyWord(text, INFO_WORDS)) return null;
+  return { service: matchService(text, services) };
+}
+
+function pendingSummary(parsed) {
+  return {
+    ok: 'pending',
+    service: parsed.service,
+    dateStr: parsed.dateStr,
+    dayName: parsed.dayName,
+    startMin: parsed.startMin,
+  };
+}
+
+// The full WhatsApp message flow: info answers, confirmation, then booking.
+// tryBook stays the low-level "book now" primitive used after confirmation.
+async function handleBookingMessage(store, { businessId, customerPhone, customerName, text }) {
+  const business = await store.getBusiness(businessId);
+  if (!business) return { ok: false, error: 'Business not found.' };
+  if (business.status !== 'ACTIVE') {
+    return { ok: false, error: `Business is ${business.status}, not ACTIVE. Booking blocked until Super Admin approval.` };
+  }
+  if (business.planExpiresAt && business.planExpiresAt < toDateStr(new Date())) {
+    return { ok: false, error: 'Bookings are paused for this shop right now. Please call the shop to book.' };
+  }
+  const services = await store.getServices(businessId);
+
+  // 1) Information question — answer it, never book from it.
+  const info = detectInfoQuestion(text, services);
+  if (info) {
+    if (info.service) {
+      return { ok: false, error: 'info', info: `${info.service.name} — ${info.service.durationMin} minute service. To book, send the day and time, e.g. '${info.service.name.toLowerCase()} kal 12 baje'.` };
+    }
+    return { ok: false, error: 'info', info: 'Which service do you want to ask about — haircut, beard trim or skin fade?' };
+  }
+
+  // 2) Is there a pending confirmation for this customer?
+  let pending = pendingConfirmations.get(customerPhone) || null;
+  if (pending && Date.now() - pending.createdAt > PENDING_TTL_MS) {
+    pendingConfirmations.delete(customerPhone);
+    pending = null;
+    if (hasAnyWord(text, YES_WORDS)) {
+      return { ok: false, error: 'That booking request expired (15 minutes). Please send the service, day and time again.' };
+    }
+  }
+  if (pending) {
+    // A fresh complete booking request replaces the old pending one.
+    const fresh = parseIntent(text, services);
+    if (fresh.ok) {
+      pendingConfirmations.set(customerPhone, { businessId, text, parsed: fresh, createdAt: Date.now() });
+      return pendingSummary(fresh);
+    }
+    if (hasAnyWord(text, YES_WORDS)) {
+      pendingConfirmations.delete(customerPhone);
+      return tryBook(store, { businessId, customerPhone, customerName, text: pending.text });
+    }
+    if (hasAnyWord(text, NO_WORDS)) {
+      pendingConfirmations.delete(customerPhone);
+      return { ok: false, error: 'OK, no booking made. Send the service, day and time again whenever you want to book.' };
+    }
+    const p = pending.parsed;
+    return { ok: 'awaiting', service: p.service, dateStr: p.dateStr, dayName: p.dayName, startMin: p.startMin };
+  }
+
+  // 3) No pending: a complete request becomes pending, never a booking.
+  const parsed = parseIntent(text, services);
+  if (!parsed.ok) return parsed;
+  pendingConfirmations.set(customerPhone, { businessId, text, parsed, createdAt: Date.now() });
+  return pendingSummary(parsed);
+}
 // Try to book. Returns { ok: true, appointment } or
 // { ok: false, error, suggestion } where suggestion is a free time string.
 // Async since Phase 1: the store (in-memory or Postgres) is async.
@@ -185,4 +276,4 @@ async function tryBook(store, { businessId, customerPhone, customerName, text })
 
 function fmtMin(min) { return `${pad(Math.floor(min / 60))}:${pad(min % 60)}`; }
 
-module.exports = { parseIntent, tryBook, fmtMin, toDateStr };
+module.exports = { parseIntent, tryBook, handleBookingMessage, fmtMin, toDateStr };

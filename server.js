@@ -11,9 +11,9 @@
 
 const http = require('http');
 const { createStore } = require('./store');
-const { tryBook, fmtMin } = require('./booking');
+const { handleBookingMessage, fmtMin } = require('./booking');
 const { verifyIdToken } = require('./firebase_auth');
-const { handleMetaWebhook } = require('./whatsapp');
+const { handleMetaWebhook, replyTextFor } = require('./whatsapp');
 
 function sendJson(res, status, obj) {
   const body = JSON.stringify(obj, null, 2);
@@ -143,18 +143,13 @@ if (body && body.object === 'whatsapp_business_account') {
         }
         const chat = await store.getOrCreateChat({ businessId, customerPhone, customerName });
         await store.addMessage(chat, { from: 'customer', text });
-        const result = await tryBook(store, { businessId, customerPhone, customerName, text });
-        let reply;
-        if (result.ok) {
-          const a = result.appointment;
-          reply = `Booked! ${a.serviceName} with ${a.staffName} on ${a.date} at ${fmtMin(a.startMin)}. (DEMO booking)`;
-        } else if (result.suggestion) {
-          reply = `${result.error} ${result.suggestion}`;
-        } else {
-          reply = result.error;
-        }
-        await store.addMessage(chat, { from: 'bot', text: reply });
-        return sendJson(res, 200, { ok: result.ok, reply, appointment: result.appointment || null, error: result.error || null });
+const result = await handleBookingMessage(store, { businessId, customerPhone, customerName, text });
+const reply = replyTextFor(result);
+await store.addMessage(chat, { from: 'bot', text: reply });
+const status = result.ok === true ? 'booked'
+  : result.ok === 'pending' || result.ok === 'awaiting' ? 'awaiting_confirmation'
+  : result.error === 'info' ? 'info' : 'error';
+return sendJson(res, 200, { ok: result.ok === true, status, reply, appointment: result.appointment || null, error: result.error === 'info' ? null : (result.error || null) });
       }
 
       // --- Business signup (always starts PENDING) ---
