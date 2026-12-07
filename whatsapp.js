@@ -105,7 +105,7 @@ async function handleMetaWebhook(store, body) {
           const businessId = 'biz_demo_barbershop';
           const chat = await store.getOrCreateChat({ businessId, customerPhone, customerName });
           await store.addMessage(chat, { from: 'customer', text });
-          const result = await handleBookingMessage { businessId, customerPhone, customerName, text });
+          const result = await handleBookingMessage(store, { businessId, customerPhone, customerName, text });
           const reply = replyTextFor(result);
           await store.addMessage(chat, { from: 'bot', text: reply });
           await sendWhatsAppText(customerPhone, reply);
