@@ -25,6 +25,9 @@ function replyTextFor(result) {
     return `Your ${result.service.name} on ${result.dateStr} at ${fmtMin(result.startMin)} is still waiting. Reply YES to confirm, or NO to cancel.`;
   }
   if (result.error === 'info') return result.info;
+  if (result.error && result.error.startsWith('DOUBLE_BOOKED:')) {
+    return `Sorry, all our barbers are busy at that time. ${result.suggestion || ''}`.trim();
+  }
   if (result.suggestion) return `${result.error} ${result.suggestion}`;
   return result.error;
 }
