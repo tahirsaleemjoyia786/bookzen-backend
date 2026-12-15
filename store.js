@@ -49,6 +49,7 @@ function createStore() {
     planExpiresAt: null, // DEMO never expires
     ownerName: 'Demo Owner',
     ownerPhone: '+920000000001', // demo placeholder
+    whatsappPhoneNumberId: '1362775043595891', // Meta test number id
     workingHours: {
       // 24h clock, local demo hours. Mon=1 ... Sun=0 in JS getDay() terms handled in booking.js.
       monday:    { open: '09:00', close: '19:00' },

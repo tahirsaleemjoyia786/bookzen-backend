@@ -167,9 +167,10 @@ async function handleBookingMessage(store, { businessId, customerPhone, customer
   }
 
   // 2) Is there a pending confirmation for this customer?
-  let pending = pendingConfirmations.get(customerPhone) || null;
+  const pendingKey = `${businessId}:${customerPhone}`;
+  let pending = pendingConfirmations.get(pendingKey) || null;
   if (pending && Date.now() - pending.createdAt > PENDING_TTL_MS) {
-    pendingConfirmations.delete(customerPhone);
+    pendingConfirmations.delete(pendingKey);
     pending = null;
     if (hasAnyWord(text, YES_WORDS)) {
       return { ok: false, error: 'That booking request expired (15 minutes). Please send the service, day and time again.' };
@@ -179,15 +180,15 @@ async function handleBookingMessage(store, { businessId, customerPhone, customer
     // A fresh complete booking request replaces the old pending one.
     const fresh = parseIntent(text, services);
     if (fresh.ok) {
-      pendingConfirmations.set(customerPhone, { businessId, text, parsed: fresh, createdAt: Date.now() });
+      pendingConfirmations.set(pendingKey, { businessId, text, parsed: fresh, createdAt: Date.now() });
       return pendingSummary(fresh);
     }
     if (hasAnyWord(text, YES_WORDS)) {
-      pendingConfirmations.delete(customerPhone);
+      pendingConfirmations.delete(pendingKey);
       return tryBook(store, { businessId, customerPhone, customerName, text: pending.text });
     }
     if (hasAnyWord(text, NO_WORDS)) {
-      pendingConfirmations.delete(customerPhone);
+      pendingConfirmations.delete(pendingKey);
       return { ok: false, error: 'OK, no booking made. Send the service, day and time again whenever you want to book.' };
     }
     const p = pending.parsed;
@@ -197,7 +198,7 @@ async function handleBookingMessage(store, { businessId, customerPhone, customer
   // 3) No pending: a complete request becomes pending, never a booking.
   const parsed = parseIntent(text, services);
   if (!parsed.ok) return parsed;
-  pendingConfirmations.set(customerPhone, { businessId, text, parsed, createdAt: Date.now() });
+  pendingConfirmations.set(pendingKey, { businessId, text, parsed, createdAt: Date.now() });
   return pendingSummary(parsed);
 }
 // Try to book. Returns { ok: true, appointment } or

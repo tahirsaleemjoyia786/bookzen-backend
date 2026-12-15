@@ -32,9 +32,9 @@ function replyTextFor(result) {
   return result.error;
 }
 
-function sendWhatsAppText(to, text) {
+function sendWhatsAppText(to, text, fromPhoneNumberId) {
   const token = process.env.WHATSAPP_TOKEN;
-  const phoneNumberId = process.env.WHATSAPP_PHONE_NUMBER_ID;
+  const phoneNumberId = fromPhoneNumberId || process.env.WHATSAPP_PHONE_NUMBER_ID;
   if (!token || !phoneNumberId) {
     console.log('[whatsapp] WHATSAPP_TOKEN / WHATSAPP_PHONE_NUMBER_ID not set — reply not sent (booking still recorded).');
     return Promise.resolve(false);
@@ -92,6 +92,16 @@ async function handleMetaWebhook(store, body) {
       const value = change.value || {};
       // Status updates (sent/delivered/read) carry no messages.
       const messages = Array.isArray(value.messages) ? value.messages : [];
+      if (!messages.length) continue;
+      const phoneNumberId = value.metadata && value.metadata.phone_number_id;
+      const businesses = await store.listBusinesses();
+      const business = businesses.find(
+        (b) => phoneNumberId && String(b.whatsappPhoneNumberId || '') === String(phoneNumberId)
+      );
+      if (!business) {
+        console.log(`[whatsapp] unknown phone_number_id ${phoneNumberId || '(missing)'} — message ignored.`);
+        continue;
+      }
       const contacts = Array.isArray(value.contacts) ? value.contacts : [];
       const nameByWaId = {};
       for (const c of contacts) {
@@ -105,13 +115,13 @@ async function handleMetaWebhook(store, body) {
           const customerPhone = msg.from;
           const customerName = nameByWaId[msg.from] || undefined;
           const text = msg.text.body;
-          const businessId = 'biz_demo_barbershop';
+          const businessId = business.id;
           const chat = await store.getOrCreateChat({ businessId, customerPhone, customerName });
           await store.addMessage(chat, { from: 'customer', text });
           const result = await handleBookingMessage(store, { businessId, customerPhone, customerName, text });
           const reply = replyTextFor(result);
           await store.addMessage(chat, { from: 'bot', text: reply });
-          await sendWhatsAppText(customerPhone, reply);
+         await sendWhatsAppText(customerPhone, reply, phoneNumberId);
         } catch (e) {
           console.log(`[whatsapp] message handling failed: ${e && e.message ? e.message : e}`);
         }

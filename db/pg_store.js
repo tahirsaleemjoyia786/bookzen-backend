@@ -48,6 +48,7 @@ function mapBusiness(r) {
     planExpiresAt: r.plan_expires_at || null,
     ownerName: r.owner_name,
     ownerPhone: r.owner_phone,
+    whatsappPhoneNumberId: r.whatsapp_phone_number_id || null,
     workingHours: parseJson(r.working_hours) || {},
   };
 }
