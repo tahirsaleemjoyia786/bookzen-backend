@@ -126,9 +126,9 @@ INSERT INTO users (id, name, role, phone, business_id, staff_id) VALUES
 ON CONFLICT (id) DO NOTHING;
 
 INSERT INTO services (id, business_id, name, duration_min, price_label) VALUES
-  ('svc_1', 'biz_demo_barbershop', 'Demo Haircut', 30, 'DEMO PRICE'),
-  ('svc_2', 'biz_demo_barbershop', 'Demo Beard Trim', 20, 'DEMO PRICE'),
-  ('svc_3', 'biz_demo_barbershop', 'Demo Skin Fade', 40, 'DEMO PRICE')
+  ('svc_1', 'biz_demo_barbershop', 'Demo Haircut', 30, 'Rs 500'),
+  ('svc_2', 'biz_demo_barbershop', 'Demo Beard Trim', 20, 'Rs 300'),
+  ('svc_3', 'biz_demo_barbershop', 'Demo Skin Fade', 40, 'Rs 700')
 ON CONFLICT (id) DO NOTHING;
 
 INSERT INTO staff (id, business_id, name) VALUES

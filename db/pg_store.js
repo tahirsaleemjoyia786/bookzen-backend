@@ -178,14 +178,14 @@ function createPgStore(pool) {
       "INSERT INTO users (id, name, role, phone, business_id) VALUES ('user_demo_owner','Demo Owner','BUSINESS_OWNER','+920000000001','biz_demo_barbershop')"
     );
     const demoServices = [
-      { id: 'svc_1', name: 'Demo Haircut', durationMin: 30 },
-      { id: 'svc_2', name: 'Demo Beard Trim', durationMin: 20 },
-      { id: 'svc_3', name: 'Demo Skin Fade', durationMin: 40 },
+      { id: 'svc_1', name: 'Demo Haircut', durationMin: 30, priceLabel: 'Rs 500' },
+      { id: 'svc_2', name: 'Demo Beard Trim', durationMin: 20, priceLabel: 'Rs 300' },
+      { id: 'svc_3', name: 'Demo Skin Fade', durationMin: 40, priceLabel: 'Rs 700' },
     ];
     for (const s of demoServices) {
       await db.query(
         'INSERT INTO services (id, business_id, name, duration_min, price_label) VALUES ($1,$2,$3,$4,$5)',
-        [s.id, 'biz_demo_barbershop', s.name, s.durationMin, 'DEMO PRICE']
+        [s.id, 'biz_demo_barbershop', s.name, s.durationMin, s.priceLabel]
       );
     }
     const demoStaff = [

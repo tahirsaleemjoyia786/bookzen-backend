@@ -76,9 +76,9 @@ function createStore() {
   // because the first demo is a barbershop; other business types use
   // different service rows (see addService).
   const demoServices = [
-    { name: 'Demo Haircut', durationMin: 30, priceLabel: 'DEMO PRICE' },
-    { name: 'Demo Beard Trim', durationMin: 20, priceLabel: 'DEMO PRICE' },
-    { name: 'Demo Skin Fade', durationMin: 40, priceLabel: 'DEMO PRICE' },
+    { name: 'Demo Haircut', durationMin: 30, priceLabel: 'Rs 500' },
+    { name: 'Demo Beard Trim', durationMin: 20, priceLabel: 'Rs 300' },
+    { name: 'Demo Skin Fade', durationMin: 40, priceLabel: 'Rs 700' },
   ];
   for (const s of demoServices) {
     services.push({ id: id('svc'), businessId: demoBusiness.id, ...s });
