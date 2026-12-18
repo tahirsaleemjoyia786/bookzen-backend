@@ -5,7 +5,7 @@
 // shop facts. It cannot book: booking.js still checks the real slot
 // and the customer must reply YES before anything is booked.
 
-const DEFAULT_MODEL = 'gemini-2.5-flash';
+const DEFAULT_MODEL = 'gemini-3.5-flash-lite';
 const INTENTS = ['info', 'booking_request', 'greeting', 'identity', 'off_topic', 'unclear'];
 
 function redactPhones(value) {

@@ -59,7 +59,7 @@ async function main() {
   const sent = JSON.stringify(calls[0].body);
   check('Gemini identity reply used', r.error === 'info' && /booking assistant/.test(r.info), r.info);
   check('Gemini URL/model/header/schema shape',
-    /gemini-2\.5-flash:generateContent$/.test(calls[0].url)
+    /gemini-3\.5-flash-lite:generateContent$/.test(calls[0].url)
       && calls[0].options.headers['x-goog-api-key'] === 'fake-test-key'
       && calls[0].body.generationConfig.responseMimeType === 'application/json'
       && calls[0].body.generationConfig.responseSchema.required.includes('intent'));
