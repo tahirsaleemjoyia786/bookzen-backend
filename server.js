@@ -248,7 +248,7 @@ if (req.method === 'POST' && path === '/webhook') {
   }
   const chat = await store.getOrCreateChat({ businessId, customerPhone, customerName });
   await store.addMessage(chat, { from: 'customer', text });
-  const result = await handleBookingMessage(store, { businessId, customerPhone, customerName, text });
+  const result = await handleBookingMessage(store, { businessId, customerPhone, customerName, text, history: chat.messages });
   const reply = replyTextFor(result);
   await store.addMessage(chat, { from: 'bot', text: reply });
   const status = result.ok === true ? 'booked'

@@ -6,7 +6,7 @@
 //   "book a beard trim kal 5 baje"
 //   "skin fade tomorrow 17:00"
 //   "haircut 2026-11-02 5pm"
-
+const { askGemini } = require('./gemini');
 const DAY_NAMES = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
 const WEEKDAY_ALIASES = [
   [0, /\b(sunday|itwar|aitwar)\b/],
@@ -323,7 +323,7 @@ function pendingSummary(parsed) {
 
 // The full WhatsApp message flow: info answers, confirmation, then booking.
 // tryBook stays the low-level "book now" primitive used after confirmation.
-async function handleBookingMessage(store, { businessId, customerPhone, customerName, text, today = new Date() }) {
+async function handleBookingMessage(store, { businessId, customerPhone, customerName, text, today = new Date(), history = [], geminiFetch, geminiApiKey, geminiModel }) {
   const business = await store.getBusiness(businessId);
   if (!business) return { ok: false, error: 'Business not found.' };
   if (business.status !== 'ACTIVE') {
@@ -337,6 +337,31 @@ async function handleBookingMessage(store, { businessId, customerPhone, customer
   const context = getConversationContext(pendingKey);
   const service = matchService(text, services);
   const info = (reply) => ({ ok: false, error: 'info', info: reply });
+  // Kaam 2: rules above/below always run first. Gemini is asked only
+  // for a message the rules cannot answer well. Even then it cannot
+  // book: a complete extracted request goes through the same real
+  // slot check and becomes only a pending YES/NO confirmation.
+  async function geminiResult() {
+    const staff = await store.getStaff(businessId);
+    const ai = await askGemini({
+      business, services, staff, text, history, today,
+      fetchFn: geminiFetch, apiKey: geminiApiKey, model: geminiModel,
+    });
+    if (!ai) return null;
+    if (ai.intent === 'booking_request' && ai.serviceName && ai.date && ai.time) {
+      const canonical = `${ai.serviceName} ${ai.date} ${ai.time}`;
+      const parsedAi = parseIntent(canonical, services, today);
+      if (parsedAi.ok) {
+        const slot = await checkSlotBeforeYes(store, business, parsedAi, today);
+        if (!slot.ok) return slot;
+        pendingConfirmations.set(pendingKey, {
+          businessId, text: canonical, parsed: parsedAi, createdAt: Date.now(),
+        });
+        return pendingSummary(parsedAi);
+      }
+    }
+    return info(ai.reply);
+  }
 
   // 1) Information first. None of these replies creates a pending
   // booking, even when the message also contains a day or time.
@@ -390,6 +415,8 @@ async function handleBookingMessage(store, { businessId, customerPhone, customer
     return info(`${serviceLine(service)}.`);
   }
   if (hasAnyWord(text, INFO_WORDS)) {
+    const ai = await geminiResult();
+    if (ai) return ai;
     if (service) return info(`${serviceLine(service)}.`);
     return info(allServicesReply(services));
   }
@@ -422,14 +449,24 @@ async function handleBookingMessage(store, { businessId, customerPhone, customer
       pendingConfirmations.delete(pendingKey);
       return { ok: false, error: 'OK, no booking made. Send the service, day and time again whenever you want to book.' };
     }
+    const ai = await geminiResult();
     const p = pending.parsed;
+    if (ai && ai.error === 'info') {
+      return info(`${ai.info}\n\nAap ki ${p.service.name} ${p.dateStr} ${fmtMin(p.startMin)} wali booking abhi confirm nahi hui. Confirm karne ke liye YES, cancel karne ke liye NO bhejein.`);
+    }
+    if (ai && ai.ok === 'pending') return ai; // fresh complete request replaced it
     return { ok: 'awaiting', service: p.service, dateStr: p.dateStr, dayName: p.dayName, startMin: p.startMin };
   }
 
   // 3) No pending: check the real slot before asking YES. A full or
   // outside-hours time never becomes a pending booking.
   const parsed = parseIntent(text, services, today);
-  if (!parsed.ok) return parsed;
+  if (!parsed.ok) {
+    // A lone YES/NO with nothing pending stays a rules answer.
+    if (hasAnyWord(text, YES_WORDS) || hasAnyWord(text, NO_WORDS)) return parsed;
+    const ai = await geminiResult();
+    return ai || parsed;
+  }
   const slot = await checkSlotBeforeYes(store, business, parsed, today);
   if (!slot.ok) return slot;
   pendingConfirmations.set(pendingKey, { businessId, text, parsed, createdAt: Date.now() });

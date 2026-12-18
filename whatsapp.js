@@ -16,7 +16,7 @@ const seenMessageIds = new Set();
 function replyTextFor(result) {
   if (result.ok === true) {
     const a = result.appointment;
-    return `Booked! ${a.serviceName} with ${a.staffName} on ${a.date} at ${fmtMin(a.startMin)}. (DEMO booking)`;
+    return `Shukriya! Booking confirm ho gayi hai: ${a.serviceName} with ${a.staffName} on ${a.date} at ${fmtMin(a.startMin)}. (DEMO booking)`;
   }
   if (result.ok === 'pending') {
     return `${result.service.name} on ${result.dateStr} at ${fmtMin(result.startMin)}. Reply YES to confirm, or NO to cancel.`;
@@ -118,7 +118,7 @@ async function handleMetaWebhook(store, body) {
           const businessId = business.id;
           const chat = await store.getOrCreateChat({ businessId, customerPhone, customerName });
           await store.addMessage(chat, { from: 'customer', text });
-          const result = await handleBookingMessage(store, { businessId, customerPhone, customerName, text });
+          const result = await handleBookingMessage(store, { businessId, customerPhone, customerName, text, history: chat.messages });
           const reply = replyTextFor(result);
           await store.addMessage(chat, { from: 'bot', text: reply });
          await sendWhatsAppText(customerPhone, reply, phoneNumberId);
