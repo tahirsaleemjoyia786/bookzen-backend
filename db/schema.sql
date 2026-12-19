@@ -26,6 +26,7 @@ CREATE TABLE IF NOT EXISTS businesses (
   plan_expires_at TEXT,
   owner_name TEXT,
   owner_phone TEXT,
+  timezone TEXT NOT NULL DEFAULT 'Asia/Karachi',
   working_hours JSONB NOT NULL DEFAULT '{}'::jsonb
 );
 
@@ -89,7 +90,25 @@ CREATE TABLE IF NOT EXISTS payments (
   paid_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   new_expires_at TEXT
 );
-
+-- Customer reminders: one durable row per scheduled reminder.
+-- Unique (appointment, kind, send_at) prevents duplicates.
+CREATE TABLE IF NOT EXISTS reminders (
+  id TEXT PRIMARY KEY,
+  appointment_id TEXT NOT NULL REFERENCES appointments (id),
+  business_id TEXT NOT NULL REFERENCES businesses (id),
+  kind TEXT NOT NULL,
+  send_at TIMESTAMPTZ NOT NULL,
+  appointment_date TEXT,
+  appointment_start_min INTEGER,
+  status TEXT NOT NULL DEFAULT 'PENDING',
+  attempts INTEGER NOT NULL DEFAULT 0,
+  next_attempt_at TIMESTAMPTZ,
+  claimed_at TIMESTAMPTZ,
+  sent_at TIMESTAMPTZ,
+  last_error TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (appointment_id, kind, send_at)
+);
 -- One global sequence, exactly like the in-memory store's `seq`.
 -- After the seed below, next_val is 8, so the first real signup is biz_8.
 CREATE TABLE IF NOT EXISTS id_counters (
@@ -102,6 +121,8 @@ CREATE INDEX IF NOT EXISTS idx_staff_business ON staff (business_id);
 CREATE INDEX IF NOT EXISTS idx_appointments_business_date ON appointments (business_id, date);
 CREATE INDEX IF NOT EXISTS idx_chats_business ON chats (business_id);
 CREATE INDEX IF NOT EXISTS idx_messages_chat ON messages (chat_id);
+CREATE INDEX IF NOT EXISTS idx_reminders_due ON reminders (status, send_at);
+CREATE INDEX IF NOT EXISTS idx_reminders_appointment ON reminders (appointment_id);
 
 -- ---------------------------------------------------------------------------
 -- Seed (only if the tables are empty / the row does not exist yet).

@@ -7,6 +7,7 @@
 //   "skin fade tomorrow 17:00"
 //   "haircut 2026-11-02 5pm"
 const { askGemini } = require('./gemini');
+const { scheduleRemindersForAppointment } = require('./reminders');
 const DAY_NAMES = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
 const WEEKDAY_ALIASES = [
   [0, /\b(sunday|itwar|aitwar)\b/],
@@ -560,6 +561,15 @@ async function tryBook(store, { businessId, customerPhone, customerName, text, t
     endMin: parsed.endMin,
     source: 'simulated-whatsapp',
   });
+  // Customer reminders (Growth/Pro, DEMO for testing). Scheduling
+  // must never fail the booking itself: if the reminders table is
+  // not migrated yet, the booking still stands and only the
+  // reminder is lost.
+  try {
+    await scheduleRemindersForAppointment(store, business, appointment, today);
+  } catch (e) {
+    console.log(`[reminders] could not schedule for appointment ${appointment.id}: ${e && e.message ? e.message : e}`);
+  }
   return { ok: true, appointment };
 }
 

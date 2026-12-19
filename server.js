@@ -13,7 +13,8 @@ const http = require('http');
 const { createStore } = require('./store');
 const { handleBookingMessage, fmtMin } = require('./booking');
 const { verifyIdToken } = require('./firebase_auth');
-const { handleMetaWebhook, replyTextFor } = require('./whatsapp');
+const { handleMetaWebhook, replyTextFor, sendWhatsAppTemplate } = require('./whatsapp');
+const { startReminderChecker } = require('./reminders');
 const { verifyMetaSignature, safeEqualText, bearerToken } = require('./security');
 
 function sendJson(res, status, obj) {
@@ -456,7 +457,10 @@ return sendJson(res, 404, { ok: false, error: 'Not found. See README.md for endp
 
 if (require.main === module) {
   const port = process.env.PORT || 3000;
-  const { server } = createServer();
+  const { server, store } = createServer();
+  // Customer reminders: minute checker, real server start only
+  // (createServer alone, as in tests, never starts it).
+  startReminderChecker(store, { sendTemplate: sendWhatsAppTemplate });
   server.listen(port, () => {
     console.log(`BookZen MVP backend (DEMO) listening on http://localhost:${port}`);
     console.log(process.env.DATABASE_URL ? 'Store: Postgres (DATABASE_URL set)' : 'Store: in-memory (data resets on restart — see SUPABASE-GUIDE.md for the real database)');

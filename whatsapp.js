@@ -93,7 +93,61 @@ function sendWhatsAppText(to, text, fromPhoneNumberId) {
     req.end();
   });
 }
-
+// Send an approved Meta template message (reminders). Templates are
+// required outside the 24h customer-service window. The shop's own
+// phone_number_id is required (per-shop routing) — there is no env
+// fallback here, so one shop's reminder can never leave from another
+// shop's number. Resolves { ok: true } or { ok: false, error };
+// never logs the token or the customer's number.
+async function sendWhatsAppTemplate(to, templateName, params, fromPhoneNumberId, options = {}) {
+  const token = options.token || process.env.WHATSAPP_TOKEN;
+  if (!token || !fromPhoneNumberId) {
+    return { ok: false, error: 'WhatsApp token or shop phone number id not set.' };
+  }
+  const payload = {
+    messaging_product: 'whatsapp',
+    to,
+    type: 'template',
+    template: {
+      name: templateName,
+      language: { code: options.languageCode || 'en' },
+      components: [{
+        type: 'body',
+        parameters: (params || []).map((p) => ({ type: 'text', text: String(p) })),
+      }],
+    },
+  };
+  const fetchFn = options.fetchFn || (typeof fetch === 'function' ? fetch : null);
+  if (!fetchFn) return { ok: false, error: 'fetch is not available on this Node version.' };
+  let timer = null;
+  try {
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    if (controller) timer = setTimeout(() => controller.abort(), options.timeoutMs || 10000);
+    const res = await fetchFn(
+      `https://graph.facebook.com/v25.0/${fromPhoneNumberId}/messages`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(payload),
+        signal: controller ? controller.signal : undefined,
+      }
+    );
+    if (res.status >= 200 && res.status < 300) return { ok: true };
+    let detail = '';
+    try { detail = await res.text(); } catch (e) { /* status alone is enough */ }
+    const safe = String(detail || '')
+      .replace(/\+?\d[\d\s-]{6,}\d/g, '[number]')
+      .slice(0, 300);
+    return { ok: false, error: `Graph API ${res.status}: ${safe}` };
+  } catch (e) {
+    return { ok: false, error: `template send failed: ${e && e.message ? e.message : e}` };
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
 // Handle one Meta webhook payload (POST /webhook, object =
 // 'whatsapp_business_account'). Answers every incoming TEXT message
 // with the same booking logic as the simulated webhook, against the
@@ -145,4 +199,4 @@ async function handleMetaWebhook(store, body) {
   }
 }
 
-module.exports = { handleMetaWebhook, sendWhatsAppText, replyTextFor };
+module.exports = { handleMetaWebhook, sendWhatsAppText, sendWhatsAppTemplate, replyTextFor };

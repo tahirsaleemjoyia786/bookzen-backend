@@ -49,6 +49,7 @@ function mapBusiness(r) {
     ownerName: r.owner_name,
     ownerPhone: r.owner_phone,
     whatsappPhoneNumberId: r.whatsapp_phone_number_id || null,
+    timezone: r.timezone || 'Asia/Karachi',
     workingHours: parseJson(r.working_hours) || {},
   };
 }
@@ -78,6 +79,24 @@ function mapAppointment(r) {
 }
 function mapMessage(r) {
   return { id: r.id, from: r.sender, text: r.text, at: iso(r.at) };
+}
+function mapReminder(r) {
+  return {
+    id: r.id,
+    appointmentId: r.appointment_id,
+    businessId: r.business_id,
+    kind: r.kind,
+    sendAt: iso(r.send_at),
+    appointmentDate: r.appointment_date || null,
+    appointmentStartMin: r.appointment_start_min != null ? r.appointment_start_min : null,
+    status: r.status,
+    attempts: r.attempts || 0,
+    nextAttemptAt: iso(r.next_attempt_at) || null,
+    claimedAt: iso(r.claimed_at) || null,
+    sentAt: iso(r.sent_at) || null,
+    lastError: r.last_error || null,
+    createdAt: iso(r.created_at),
+  };
 }
 function mapPayment(r) {
   return {
@@ -122,6 +141,7 @@ function createPgStore(pool) {
   const appointments = [];
   const chats = []; // each chat: { id, businessId, customerPhone, customerName, messages: [] }
   const payments = []; // Phase 5: manual payment records
+  const reminders = []; // customer reminder rows (durable)
   let seq = 1;
 
   async function loadAll() {
@@ -158,6 +178,15 @@ function createPgStore(pool) {
       payments.push(...p.rows.map(mapPayment));
     } catch (e) {
       console.log('[pg_store] payments table not loaded (run the Phase 5 migration): ' + e.message);
+    }
+    // Reminders likewise: without db/reminders-migration.sql the bot
+    // still starts and books; only reminders wait for the migration.
+    reminders.length = 0;
+    try {
+      const r = await db.query('SELECT * FROM reminders ORDER BY send_at, id');
+      reminders.push(...r.rows.map(mapReminder));
+    } catch (e) {
+      console.log('[pg_store] reminders table not loaded (run db/reminders-migration.sql): ' + e.message);
     }
   }
 
@@ -212,7 +241,7 @@ function createPgStore(pool) {
       // No counter row (e.g. schema applied without the seed): derive the
       // next id from the largest numeric suffix already in use, so new
       // ids never collide with existing rows.
-      const tables = ['users', 'businesses', 'services', 'staff', 'appointments', 'chats', 'messages', 'payments'];
+      const tables = ['users', 'businesses', 'services', 'staff', 'appointments', 'chats', 'messages', 'payments', 'reminders'];
       let max = 0;
       for (const t of tables) {
         const r = await db.query(`SELECT id FROM ${t}`);
@@ -238,7 +267,7 @@ function createPgStore(pool) {
   }
 
   const store = {
-    users, businesses, services, staff, appointments, chats, payments,
+    users, businesses, services, staff, appointments, chats, payments, reminders,
     ready,
     pool: db,
     async close() {
@@ -265,6 +294,7 @@ function createPgStore(pool) {
         planExpiresAt: null,
         ownerName,
         ownerPhone,
+        timezone: 'Asia/Karachi',
         workingHours: { ...WORKING_HOURS },
       };
       await db.query(
@@ -409,6 +439,114 @@ function createPgStore(pool) {
       );
       appointments.push(row);
       return row;
+    },
+    async getAppointmentById(appointmentId) {
+      await ready;
+      // Fresh read: a cancellation made outside this process must
+      // stop the reminder even though other data is cached.
+      const r = await db.query('SELECT * FROM appointments WHERE id = $1', [appointmentId]);
+      if (!r.rows.length) return null;
+      const row = mapAppointment(r.rows[0]);
+      const i = appointments.findIndex((a) => a.id === appointmentId);
+      if (i >= 0) appointments[i] = row; else appointments.push(row);
+      return row;
+    },
+
+    // --- Customer reminders (durable; unique appointment+kind+send_at) ---
+    async addReminder({ appointmentId, businessId, kind, sendAt, appointmentDate, appointmentStartMin }) {
+      await ready;
+      const row = {
+        id: await nextId('rem'), appointmentId, businessId, kind, sendAt,
+        appointmentDate: appointmentDate || null,
+        appointmentStartMin: appointmentStartMin != null ? appointmentStartMin : null,
+        status: 'PENDING', attempts: 0, nextAttemptAt: null,
+        claimedAt: null, sentAt: null, lastError: null,
+        createdAt: new Date().toISOString(),
+      };
+      const inserted = await db.query(
+        `INSERT INTO reminders (id, appointment_id, business_id, kind, send_at,
+           appointment_date, appointment_start_min, status, attempts, created_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,'PENDING',0,$8)
+         ON CONFLICT (appointment_id, kind, send_at) DO NOTHING
+         RETURNING *`,
+        [row.id, row.appointmentId, row.businessId, row.kind, row.sendAt,
+         row.appointmentDate, row.appointmentStartMin, row.createdAt]
+      );
+      if (!inserted.rows.length) {
+        const existing = await db.query(
+          'SELECT * FROM reminders WHERE appointment_id = $1 AND kind = $2 AND send_at = $3',
+          [appointmentId, kind, sendAt]
+        );
+        return existing.rows.length ? mapReminder(existing.rows[0]) : null;
+      }
+      const saved = mapReminder(inserted.rows[0]);
+      reminders.push(saved);
+      return saved;
+    },
+    async listDueReminders(nowIso) {
+      await ready;
+      // Recover a claim abandoned by a crash/restart over 10 min ago.
+      await db.query(
+        `UPDATE reminders SET status = 'PENDING', claimed_at = NULL
+         WHERE status = 'SENDING' AND claimed_at < $1::timestamptz - interval '10 minutes'`,
+        [nowIso]
+      );
+      const r = await db.query(
+        `SELECT * FROM reminders
+         WHERE status = 'PENDING' AND send_at <= $1::timestamptz
+           AND (next_attempt_at IS NULL OR next_attempt_at <= $1::timestamptz)
+         ORDER BY send_at, id`,
+        [nowIso]
+      );
+      return r.rows.map(mapReminder);
+    },
+    async claimReminder(reminderId, nowIso) {
+      await ready;
+      // Atomic claim: only one run can move PENDING -> SENDING.
+      const r = await db.query(
+        `UPDATE reminders
+         SET status = 'SENDING', attempts = attempts + 1, claimed_at = $2::timestamptz
+         WHERE id = $1 AND status = 'PENDING'
+           AND (next_attempt_at IS NULL OR next_attempt_at <= $2::timestamptz)
+         RETURNING *`,
+        [reminderId, nowIso]
+      );
+      if (!r.rows.length) return null;
+      const row = mapReminder(r.rows[0]);
+      const i = reminders.findIndex((x) => x.id === reminderId);
+      if (i >= 0) reminders[i] = row; else reminders.push(row);
+      return row;
+    },
+    async updateReminder(reminderId, patch) {
+      await ready;
+      const cols = {
+        status: 'status', nextAttemptAt: 'next_attempt_at', claimedAt: 'claimed_at',
+        sentAt: 'sent_at', lastError: 'last_error',
+      };
+      const sets = [];
+      const values = [reminderId];
+      for (const [key, col] of Object.entries(cols)) {
+        if (Object.prototype.hasOwnProperty.call(patch, key)) {
+          values.push(patch[key]);
+          sets.push(`${col} = $${values.length}`);
+        }
+      }
+      if (!sets.length) return null;
+      const r = await db.query(
+        `UPDATE reminders SET ${sets.join(', ')} WHERE id = $1 RETURNING *`, values
+      );
+      if (!r.rows.length) return null;
+      const row = mapReminder(r.rows[0]);
+      const i = reminders.findIndex((x) => x.id === reminderId);
+      if (i >= 0) reminders[i] = row; else reminders.push(row);
+      return row;
+    },
+    async listReminders(appointmentId) {
+      await ready;
+      const r = appointmentId
+        ? await db.query('SELECT * FROM reminders WHERE appointment_id = $1 ORDER BY send_at', [appointmentId])
+        : await db.query('SELECT * FROM reminders ORDER BY send_at');
+      return r.rows.map(mapReminder);
     },
     async getOrCreateChat({ businessId, customerPhone, customerName }) {
       await ready;

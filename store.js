@@ -24,6 +24,7 @@ function createStore() {
   const appointments = [];
   const chats = []; // { id, businessId, customerPhone, customerName, messages: [] }
   const payments = []; // Phase 5: { id, businessId, plan, amount, months, method, paidAt, newExpiresAt }
+  const reminders = []; // { id, appointmentId, businessId, kind, sendAt, status, attempts, ... }
   let seq = 1;
   const id = (prefix) => `${prefix}_${seq++}`;
 
@@ -50,6 +51,7 @@ function createStore() {
     ownerName: 'Demo Owner',
     ownerPhone: '+920000000001', // demo placeholder
     whatsappPhoneNumberId: '1362775043595891', // Meta test number id
+    timezone: 'Asia/Karachi',
     workingHours: {
       // 24h clock, local demo hours. Mon=1 ... Sun=0 in JS getDay() terms handled in booking.js.
       monday:    { open: '09:00', close: '19:00' },
@@ -99,7 +101,7 @@ function createStore() {
   }
 
   return {
-    users, businesses, services, staff, appointments, chats,payments,
+    users, businesses, services, staff, appointments, chats, payments, reminders,
     nextId: id,
     // List helpers (same shape as the Postgres store's): server.js uses
     // these so it does not read the raw arrays directly.
@@ -123,6 +125,7 @@ function createStore() {
         planExpiresAt: null,
         ownerName,
         ownerPhone,
+        timezone: 'Asia/Karachi',
         workingHours: demoBusiness.workingHours,
       };
       businesses.push(biz);
@@ -244,7 +247,61 @@ async getBusiness(id) { return businesses.find((b) => b.id === id) || null; },
       appointments.push(row);
       return row;
     },
+async getAppointmentById(appointmentId) {
+  return appointments.find((a) => a.id === appointmentId) || null;
+},
 
+// --- Customer reminders (durable rows in Postgres; same shape here) ---
+async addReminder({ appointmentId, businessId, kind, sendAt, appointmentDate, appointmentStartMin }) {
+  const existing = reminders.find(
+    (r) => r.appointmentId === appointmentId && r.kind === kind && r.sendAt === sendAt
+  );
+  if (existing) return existing;
+  const row = {
+    id: id('rem'), appointmentId, businessId, kind, sendAt,
+    appointmentDate: appointmentDate || null,
+    appointmentStartMin: appointmentStartMin != null ? appointmentStartMin : null,
+    status: 'PENDING', attempts: 0, nextAttemptAt: null,
+    claimedAt: null, sentAt: null, lastError: null,
+    createdAt: new Date().toISOString(),
+  };
+  reminders.push(row);
+  return row;
+},
+async listDueReminders(nowIso) {
+  const nowMs = Date.parse(nowIso);
+  // Recover a claim abandoned by a crash/restart over 10 min ago.
+  for (const r of reminders) {
+    if (r.status === 'SENDING' && r.claimedAt
+        && nowMs - Date.parse(r.claimedAt) > 10 * 60000) {
+      r.status = 'PENDING';
+      r.claimedAt = null;
+    }
+  }
+  return reminders
+    .filter((r) => r.status === 'PENDING'
+      && Date.parse(r.sendAt) <= nowMs
+      && (!r.nextAttemptAt || Date.parse(r.nextAttemptAt) <= nowMs))
+    .sort((a, b) => Date.parse(a.sendAt) - Date.parse(b.sendAt));
+},
+async claimReminder(reminderId, nowIso) {
+  const row = reminders.find((r) => r.id === reminderId);
+  if (!row || row.status !== 'PENDING') return null;
+  if (row.nextAttemptAt && Date.parse(row.nextAttemptAt) > Date.parse(nowIso)) return null;
+  row.status = 'SENDING';
+  row.attempts += 1;
+  row.claimedAt = nowIso;
+  return row;
+},
+async updateReminder(reminderId, patch) {
+  const row = reminders.find((r) => r.id === reminderId);
+  if (!row) return null;
+  Object.assign(row, patch);
+  return row;
+},
+async listReminders(appointmentId) {
+  return reminders.filter((r) => !appointmentId || r.appointmentId === appointmentId);
+},
     async getOrCreateChat({ businessId, customerPhone, customerName }) {
       let chat = chats.find(
         (c) => c.businessId === businessId && c.customerPhone === customerPhone
