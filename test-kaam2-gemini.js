@@ -65,6 +65,7 @@ async function main() {
       && calls[0].body.generationConfig.responseSchema.required.includes('intent'));
   check('no customer phone sent to Gemini', !sent.includes('03001234567') && !sent.includes('k2-identity'));
   check('recent same-customer history sent', sent.includes('Pehle haircut ki price poochi thi'));
+  check('any-language instruction sent', /ANY language/.test(sent) && /same language and script/.test(sent));
   check('greeting creates no booking', await count() === 0);
 
   // 3) Difficult date: Gemini extracts, rules check slot, only pending.
@@ -79,7 +80,11 @@ async function main() {
   check('no booking before YES', await count() === 0);
   r = await send('k2-date', 'YES', { geminiFetch: fakeGemini({ intent: 'info', reply: 'wrong' }, calls) });
   check('existing YES flow books', r.ok === true && r.appointment.date === '2026-12-21', replyTextFor(r));
-  check('thank-you confirmation', /^Shukriya! Booking confirm/.test(replyTextFor(r)), replyTextFor(r));
+  check('YES gets English thank you', /^Thank you! Your booking is confirmed/.test(replyTextFor(r)), replyTextFor(r));
+  r = await send('k2-han', 'beard trim kal 1 baje');
+  check('Roman request gets HAN prompt', /HAN likh kar bhejein/.test(replyTextFor(r)), replyTextFor(r));
+  r = await send('k2-han', 'han');
+  check('han gets Roman shukriya', /^Shukriya! Booking confirm/.test(replyTextFor(r)), replyTextFor(r));
 
   // 4) Invented discount/price from Gemini is rejected; rules fallback.
   calls = [];
@@ -97,9 +102,23 @@ async function main() {
   r = await send('k2-quota', 'Kuch ajeeb si baat hai', {
     geminiFetch: fakeGemini({ intent: 'info', reply: 'x' }, [], 429),
   });
-  check('Gemini 429 falls back to rules', r.ok === false && /Could not understand/.test(r.error), r.error);
+  check('Gemini 429 friendly Roman fallback', r.error === 'info' && /Maaf karein/.test(r.info) && !/Could not/.test(r.info), r.info);
   r = await send('k2-nokey', 'Kuch ajeeb si baat hai', { geminiApiKey: '' });
-  check('no key falls back to rules', r.ok === false && /Could not understand/.test(r.error), r.error);
+  check('no key friendly Roman fallback', r.error === 'info' && /Maaf karein/.test(r.info) && !/Could not/.test(r.info), r.info);
+  let tries = 0;
+  r = await send('k2-503', 'Tusi kehri service di gal kar rahe ho?', {
+    geminiFetch: async (url, options) => {
+      tries += 1;
+      if (tries === 1) return { ok: false, status: 503, json: async () => ({}) };
+      return fakeGemini({
+        intent: 'info', reply: 'Assi haircut, beard trim te skin fade di gal kar rahe haan.',
+        serviceName: null, date: null, time: null,
+      }, [])(url, options);
+    },
+  });
+  check('Gemini 503 retries once', tries === 2 && /Assi haircut/.test(r.info || ''), r.info);
+  r = await send('k2-kis-service', 'Kis service ki ap bat kar ri hn', { geminiApiKey: '' });
+  check('kis service question lists services', r.error === 'info' && /Haircut/.test(r.info) && !/Could not/.test(r.info), r.info);
 
   // 6) Question while pending: Gemini answers, pending survives.
   r = await send('k2-pending', 'beard trim kal 12 baje');

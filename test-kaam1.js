@@ -105,7 +105,7 @@ async function main() {
 
   // Same phone had price context at demo; it must not leak to another shop.
   r = await send('k1-context', 'Beard trim', business.id);
-  check('price context stays per shop', r.error !== 'info' && /Could not understand the day/.test(r.error || ''), r.error);
+  check('price context stays per shop', r.error === 'info' && /Maaf karein/.test(r.info) && !/Rs\s*\d/.test(r.info), r.info);
 
   console.log(`\n${passed}/${total} Kaam 1 tests passed`);
   process.exit(passed === total ? 0 : 1);

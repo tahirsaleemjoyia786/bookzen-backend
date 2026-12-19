@@ -73,8 +73,8 @@ function buildPrompt({ business, services, staff, text, history, today }) {
   };
   return [
     'You are the booking assistant for this one shop on WhatsApp.',
-    'Reply in the customer language: Roman Urdu, English, or Urdu script, matching their message. Keep it short, warm and natural.',
-    'Business only: shop, services, saved prices, timings, staff and booking. For anything else, politely redirect to shop services/booking.',
+    'Understand the customer in ANY language or script they use: Roman Urdu, Urdu script, English, Punjabi, Pashto, Sindhi, Arabic, Hindi, or any other language, including mixed language and spelling mistakes. Always reply in the same language and script as the customer message. Keep it short, warm and natural.',
+    'Answer every shop-related question: shop, services, saved prices, timings, staff and booking. Only if the message is completely outside the shop, politely bring the customer back to shop services/booking in their own language, without answering the outside topic.',
     'Never claim to be human. If asked, clearly say you are the shop booking assistant.',
     'Use ONLY the saved facts below. Never invent a price, discount, offer, address, staff member, service, or free/booked slot. If a fact is missing, say it is not saved yet.',
     'Honest persuasion only: you may explain a saved service/price and invite the customer to choose a service, day and time. No lies, fake urgency, pressure or invented discount. Negotiation: do not lower a saved price; politely keep the saved price and offer a cheaper saved service only if one exists in facts.',
@@ -101,7 +101,9 @@ async function askGemini({
   const controller = typeof AbortController === 'function' ? new AbortController() : null;
   const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
   try {
-    const response = await doFetch(
+    let response;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      response = await doFetch(
       `https://generativelanguage.googleapis.com/v1beta/models/${chosenModel}:generateContent`,
       {
         method: 'POST',
@@ -128,6 +130,11 @@ async function askGemini({
         }),
       }
     );
+    // Google kabhi kabhi ek lamhay ke liye 503 deta hai. Sirf ek
+    // dafa dobara try karo, phir rules fallback.
+    if (!response || response.status !== 503 || attempt === 1) break;
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    }
     if (!response || !response.ok) {
       // Quota/error: rules fallback in booking.js. Never log the key
       // or Google's response body.

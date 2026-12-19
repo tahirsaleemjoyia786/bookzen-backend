@@ -16,13 +16,28 @@ const seenMessageIds = new Set();
 function replyTextFor(result) {
   if (result.ok === true) {
     const a = result.appointment;
-    return `Shukriya! Booking confirm ho gayi hai: ${a.serviceName} with ${a.staffName} on ${a.date} at ${fmtMin(a.startMin)}. (DEMO booking)`;
+    if (result.language === 'roman') {
+      return `Shukriya! Booking confirm ho gayi hai: ${a.serviceName}, ${a.staffName} ke sath, ${a.date} ko ${fmtMin(a.startMin)} par.`;
+    }
+    if (result.language === 'urdu') {
+      return `شکریہ! آپ کی بکنگ کنفرم ہو گئی ہے: ${a.serviceName}، ${a.staffName} کے ساتھ، ${a.date} کو ${fmtMin(a.startMin)} پر۔`;
+    }
+    return `Thank you! Your booking is confirmed: ${a.serviceName} with ${a.staffName} on ${a.date} at ${fmtMin(a.startMin)}.`;
   }
   if (result.ok === 'pending') {
+    if (result.language === 'roman') {
+      return `${result.service.name}, ${result.dateStr} ko ${fmtMin(result.startMin)} par. Confirm karne ke liye HAN likh kar bhejein, cancel karne ke liye NAHI.`;
+    }
+    if (result.language === 'urdu') {
+      return `${result.service.name}، ${result.dateStr} کو ${fmtMin(result.startMin)} پر۔ کنفرم کرنے کے لیے ہاں لکھ کر بھیجیں، کینسل کرنے کے لیے نہیں۔`;
+    }
     return `${result.service.name} on ${result.dateStr} at ${fmtMin(result.startMin)}. Reply YES to confirm, or NO to cancel.`;
   }
   if (result.ok === 'awaiting') {
-    return `Your ${result.service.name} on ${result.dateStr} at ${fmtMin(result.startMin)} is still waiting. Reply YES to confirm, or NO to cancel.`;
+    if (result.language === 'roman') {
+      return `Aap ki ${result.service.name} ${result.dateStr} ko ${fmtMin(result.startMin)} par abhi confirm nahi hui. Confirm karne ke liye HAN, cancel karne ke liye NAHI bhejein.`;
+    }
+    return `Your ${result.service.name} on ${result.dateStr} at ${fmtMin(result.startMin)} is not confirmed yet. Reply YES to confirm, or NO to cancel.`;
   }
   if (result.error === 'info') return result.info;
   if (result.error && result.error.startsWith('DOUBLE_BOOKED:')) {

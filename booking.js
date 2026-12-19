@@ -181,8 +181,8 @@ function overlaps(aStart, aEnd, bStart, bEnd) {
 const PENDING_TTL_MS = 15 * 60 * 1000;
 const pendingConfirmations = new Map(); // customerPhone -> { businessId, text, parsed, createdAt }
 
-const YES_WORDS = ['yes', 'y', 'han', 'haan', 'hn', 'confirm', 'ok', 'okay', 'theek', 'ji', 'done'];
-const NO_WORDS = ['no', 'nahi', 'nhi', 'cancel', 'mat karo', 'rehne do'];
+const YES_WORDS = ['yes', 'y', 'han', 'haan', 'hn', 'confirm', 'ok', 'okay', 'theek', 'ji', 'done', 'ہاں', 'جی'];
+const NO_WORDS = ['no', 'nahi', 'nhi', 'cancel', 'mat karo', 'rehne do', 'نہیں'];
 const INFO_WORDS = ['kitne', 'kitna', 'kitni', 'price', 'rate', 'rates', 'charges', 'cost', 'fee', 'fees', 'kya hai', 'kia hai', 'timing', 'timings', 'kahan', 'location', 'address', 'khulta', 'khula', 'band'];
 const PRICE_WORDS = ['kitne', 'kitna', 'kitni', 'price', 'rate', 'rates', 'charges', 'cost', 'fee', 'fees', 'paisay', 'paise', 'much'];
 const conversationContexts = new Map(); // businessId:customerPhone -> { topic, createdAt }
@@ -233,7 +233,7 @@ function isAllServicesQuestion(text, context) {
 function isServicesQuestion(text) {
   const t = text.toLowerCase();
   return /\b(services?|menu)\b/.test(t)
-    && /\b(kya|kia|konsi|kaunsi|what|list|batao|batayen|hain|hai)\b/.test(t);
+    && /\b(kya|kia|kis|konsi|kaunsi|kaun|what|list|batao|batayen|hain|hai|hn)\b/.test(t);
 }
 
 function isTimingQuestion(text) {
@@ -311,9 +311,19 @@ async function checkSlotBeforeYes(store, business, parsed, now = null) {
   };
 }
 
-function pendingSummary(parsed) {
+// Customer jis language mein baat kare, confirm wala jawab bhi usi
+// language mein: han = Roman Urdu, yes = English, Urdu script = Urdu.
+function detectLanguage(text) {
+  const t = String(text || '');
+  if (/[\u0600-\u06FF]/.test(t)) return 'urdu';
+  if (/\b(han|haan|hn|theek|ji|kal|aaj|parson|baje|karwana|chahiye|mujhe|mera|meri|hai|hain|nahi|nhi)\b/i.test(t)) return 'roman';
+  return 'english';
+}
+
+function pendingSummary(parsed, language) {
   return {
     ok: 'pending',
+    language: language || 'english',
     service: parsed.service,
     dateStr: parsed.dateStr,
     dayName: parsed.dayName,
@@ -357,7 +367,7 @@ async function handleBookingMessage(store, { businessId, customerPhone, customer
         pendingConfirmations.set(pendingKey, {
           businessId, text: canonical, parsed: parsedAi, createdAt: Date.now(),
         });
-        return pendingSummary(parsedAi);
+        return pendingSummary(parsedAi, detectLanguage(text));
       }
     }
     return info(ai.reply);
@@ -439,12 +449,15 @@ async function handleBookingMessage(store, { businessId, customerPhone, customer
       const slot = await checkSlotBeforeYes(store, business, fresh, today);
       if (!slot.ok) return slot;
       pendingConfirmations.set(pendingKey, { businessId, text, parsed: fresh, createdAt: Date.now() });
-      return pendingSummary(fresh);
-    }
-    if (hasAnyWord(text, YES_WORDS)) {
+      return pendingSummary(fresh, detectLanguage(text));
+      }
+      if (hasAnyWord(text, YES_WORDS)) {
       pendingConfirmations.delete(pendingKey);
-      return tryBook(store, { businessId, customerPhone, customerName, text: pending.text, today });
-    }
+      const booked = await tryBook(store, { businessId, customerPhone, customerName, text: pending.text, today });
+      // han kaha to Roman Urdu shukriya, yes kaha to English thank you.
+      booked.language = detectLanguage(text);
+      return booked;
+      }
     if (hasAnyWord(text, NO_WORDS)) {
       pendingConfirmations.delete(pendingKey);
       return { ok: false, error: 'OK, no booking made. Send the service, day and time again whenever you want to book.' };
@@ -454,8 +467,8 @@ async function handleBookingMessage(store, { businessId, customerPhone, customer
     if (ai && ai.error === 'info') {
       return info(`${ai.info}\n\nAap ki ${p.service.name} ${p.dateStr} ${fmtMin(p.startMin)} wali booking abhi confirm nahi hui. Confirm karne ke liye YES, cancel karne ke liye NO bhejein.`);
     }
-    if (ai && ai.ok === 'pending') return ai; // fresh complete request replaced it
-    return { ok: 'awaiting', service: p.service, dateStr: p.dateStr, dayName: p.dayName, startMin: p.startMin };
+    if (ai && ai.ok === 'pending') return ai;
+    return { ok: 'awaiting', language: detectLanguage(text), service: p.service, dateStr: p.dateStr, dayName: p.dayName, startMin: p.startMin };
   }
 
   // 3) No pending: check the real slot before asking YES. A full or
@@ -465,12 +478,16 @@ async function handleBookingMessage(store, { businessId, customerPhone, customer
     // A lone YES/NO with nothing pending stays a rules answer.
     if (hasAnyWord(text, YES_WORDS) || hasAnyWord(text, NO_WORDS)) return parsed;
     const ai = await geminiResult();
-    return ai || parsed;
-  }
-  const slot = await checkSlotBeforeYes(store, business, parsed, today);
-  if (!slot.ok) return slot;
-  pendingConfirmations.set(pendingKey, { businessId, text, parsed, createdAt: Date.now() });
-  return pendingSummary(parsed);
+    if (ai) return ai;
+    // Gemini band ho ya jawab na de to bhi customer ko angrezi
+    // "Could not understand" nahi bhejna. Roman Urdu mein services
+    // bata kar booking ka asaan tareeqa de do.
+    return info(`Maaf karein, baat samajh nahi aayi.\n${allServicesReply(services)}\nBooking ke liye service, din aur time likh dein, maslan: haircut kal 12 baje.`);
+    }
+    const slot = await checkSlotBeforeYes(store, business, parsed, today);
+    if (!slot.ok) return slot;
+    pendingConfirmations.set(pendingKey, { businessId, text, parsed, createdAt: Date.now() });
+    return pendingSummary(parsed, detectLanguage(text));
 }
 // Try to book. Returns { ok: true, appointment } or
 // { ok: false, error, suggestion } where suggestion is a free time string.
